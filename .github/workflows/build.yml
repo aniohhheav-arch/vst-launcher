@@ -31,14 +31,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: VST-Launcher
-          path: build/VSTLauncher_artefacts/Release/VST Launcher.exe
+          path: |
+            build/VSTLauncher_artefacts/Release/VST Launcher.exe
+            build/midiox/MIDIOX_artefacts/Release/MIDIOX.exe
 
       - name: Publish exe and logs to the 'build' branch
         if: always()
         shell: bash
         run: |
           mkdir out
-          cp "build/VSTLauncher_artefacts/Release/VST Launcher.exe" out/ 2>/dev/null || echo "no exe" > out/NO_EXE.txt
+          cp "build/VSTLauncher_artefacts/Release/VST Launcher.exe" out/ 2>/dev/null || echo "no launcher exe" >> out/NO_EXE.txt
+          cp "build/midiox/MIDIOX_artefacts/Release/MIDIOX.exe" out/ 2>/dev/null || echo "no MIDIOX exe" >> out/NO_EXE.txt
           cp configure.log build.log out/ 2>/dev/null || true
           echo "${GITHUB_SHA} ${{ job.status }}" > out/STATUS.txt
           cd out
