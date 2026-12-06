@@ -11,7 +11,22 @@ juce_add_binary_data(MidioxData SOURCES
     Resources/Poppins-Medium.ttf
     Resources/Poppins-SemiBold.ttf
     Resources/hero.jpg
-    Resources/backdrop.jpg)
+    Resources/backdrop.jpg
+    Resources/cat/keyboards.jpg
+    Resources/cat/orchestral.jpg
+    Resources/cat/synthesizers.jpg
+    Resources/cat/drums.jpg
+    Resources/cat/bass.jpg
+    Resources/cat/guitars.jpg
+    Resources/cat/vocals.jpg
+    Resources/cat/world.jpg
+    Resources/cat/sounddesign.jpg
+    Resources/cat/mixing.jpg
+    Resources/cat/samplers.jpg
+    Resources/cat/uncategorized.jpg
+    Resources/cat/favorites.jpg
+    Resources/cat/recent.jpg
+    Resources/cat/collections.jpg)
 
 # melatonin_blur: fast blurred shadows for the glass panels
 include(FetchContent)

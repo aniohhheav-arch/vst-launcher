@@ -9,6 +9,7 @@
 */
 
 #include "MainComponent.h"
+#include "Scanner.h"
 
 #include <iostream>
 
@@ -39,8 +40,50 @@ bool transposeWorks()
     return on.isNoteOn() && on.getNoteNumber() == 72 && off.isNoteOff() && off.getNoteNumber() == 72;
 }
 
+// Automatic categories for real plugin names.
+bool categoriesWork()
+{
+    auto cats = [] (const char* name, bool instrument = true)
+    {
+        juce::PluginDescription d;
+        d.name = name;
+        d.isInstrument = instrument;
+        d.category = instrument ? "Instrument" : "Fx";
+        return categories::classify (d);
+    };
+    struct Case { const char* name; const char* must; const char* mustNot; bool instrument; };
+    const Case cases[] {
+        { "Keyscape", "Keyboards/Electric Pianos", "", true },
+        { "TAL-NoiseMaker", "Synthesizers/Virtual Analog", "", true },
+        { "Harp Pro", "Guitars & Strings/Harp", "Synthesizers/Arpeggiators", true },
+        { "MODO BASS 2", "Bass/Electric Bass", "", true },
+        { "BBC Symphony Orchestra (64 Bit)", "Orchestral", "", true },
+        { "Kontakt 8", "Samplers & Players/Samplers", "Keyboards", true },
+        { "DSK ChoirZ", "Vocals & Choir/Choirs", "", true },
+        { "Prototype Dusty Felts", "Keyboards/Upright Pianos", "", true },
+        { "Serum2", "Synthesizers/Wavetable", "", true },
+        { "ValhallaVintageVerb", "Mixing & Processing/Reverbs", "", false },
+        { "Some Unknown Thing", "", "Keyboards", true },
+    };
+    bool ok = true;
+    for (auto& c : cases)
+    {
+        const auto got = cats (c.name, c.instrument);
+        const bool pass = (juce::String (c.must).isEmpty() || got.contains (c.must))
+                          && (juce::String (c.mustNot).isEmpty() || ! got.contains (c.mustNot));
+        if (! pass)
+            std::cerr << "selftest: category FAIL " << c.name << " -> " << got.joinIntoString (", ") << "\n";
+        ok = ok && pass;
+    }
+    return ok;
+}
+
 int runSelfTest (const juce::String& path)
 {
+    if (! categoriesWork())
+        return 1;
+    std::cout << "selftest: categories ok\n";
+
     if (! transposeWorks())
     {
         std::cerr << "selftest: transpose FAIL\n";
@@ -115,11 +158,17 @@ class MidioxApplication : public juce::JUCEApplication
 public:
     const juce::String getApplicationName() override    { return "MIDIOX"; }
     const juce::String getApplicationVersion() override { return "0.1.0"; }
-    bool moreThanOneInstanceAllowed() override          { return false; }
+    bool moreThanOneInstanceAllowed() override          { return true; } // the plugin scanner runs copies of this app
 
     void initialise (const juce::String&) override
     {
         auto args = getCommandLineParameterArray();
+        if (args.size() >= 3 && args[0] == "--scan-one")
+        {
+            setApplicationReturnValue (Scanner::scanOne (args[1].unquoted(), juce::File (args[2].unquoted())));
+            quit();
+            return;
+        }
         if (args.size() >= 2 && args[0] == "--selftest")
         {
             setApplicationReturnValue (runSelfTest (args[1].unquoted()));
@@ -128,6 +177,8 @@ public:
         }
 
         library = std::make_unique<Library>();
+        prefs   = std::make_unique<categories::Prefs> (*library);
+        scanner = std::make_unique<Scanner> (*library);
         engine  = std::make_unique<Engine> (library->formats);
 
         auto deviceXml = juce::XmlDocument::parse (audioSettingsFile());
@@ -138,7 +189,7 @@ public:
         if (session != nullptr)
             problems = engine->restoreSession (*session);
 
-        window = std::make_unique<Window> (*engine, *library);
+        window = std::make_unique<Window> (*engine, *library, *prefs, *scanner);
         if (session != nullptr)
             window->main().restoreUi (*session);
 
@@ -148,7 +199,7 @@ public:
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Some things didn't load",
                                                     problems.joinIntoString ("\n"));
 
-        window->main().scanIfLibraryEmpty();
+        scanner->start(); // the cached library is already showing; this only looks for changes
         autosave.fn = [this] { save(); };
         autosave.startTimer (2 * 60 * 1000);
     }
@@ -156,6 +207,8 @@ public:
     void shutdown() override
     {
         autosave.stopTimer();
+        if (scanner != nullptr)
+            scanner->cancel();
         if (engine != nullptr)
         {
             save();
@@ -163,6 +216,8 @@ public:
             engine->stop();
             engine = nullptr;
         }
+        scanner = nullptr;
+        prefs = nullptr;
         library = nullptr;
     }
 
@@ -184,11 +239,11 @@ private:
     class Window : public juce::DocumentWindow
     {
     public:
-        Window (Engine& e, Library& l)
+        Window (Engine& e, Library& l, categories::Prefs& p, Scanner& s)
             : DocumentWindow ("MIDIOX", midiox::colours::void_, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
-            setContentOwned (new midiox::MainComponent (e, l), true);
+            setContentOwned (new midiox::MainComponent (e, l, p, s), true);
             setResizable (true, false);
             setResizeLimits (1280, 820, 10000, 10000);
             centreWithSize (getWidth(), getHeight());
@@ -206,6 +261,8 @@ private:
     };
 
     std::unique_ptr<Library> library;
+    std::unique_ptr<categories::Prefs> prefs;
+    std::unique_ptr<Scanner> scanner;
     std::unique_ptr<Engine> engine;
     std::unique_ptr<Window> window;
     Autosave autosave;

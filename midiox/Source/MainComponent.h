@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Panels.h"
+#include "Browser.h"
 
 namespace midiox
 {
@@ -33,7 +34,8 @@ private:
 class MainComponent : public juce::Component
 {
 public:
-    MainComponent (Engine& e, Library& lib) : engine (e), library (lib), browser (lib)
+    MainComponent (Engine& e, Library& lib, categories::Prefs& prefsIn, Scanner& scannerIn)
+        : engine (e), library (lib), prefs (prefsIn), scanner (scannerIn), browser (lib, prefsIn, scannerIn)
     {
         setLookAndFeel (&look);
         juce::LookAndFeel::setDefaultLookAndFeel (&look);
@@ -49,7 +51,7 @@ public:
         workstationTab.setToggleState (true, juce::dontSendNotification);
         dawTab.setEnabled (false);
         dawTab.setTooltip ("DAW mode is being built. Coming soon.");
-        scanTop.onClick  = [this] { showPluginManager (false); };
+        scanTop.onClick  = [this] { scanner.start(); };
         audioTop.onClick = [this] { showAudioSettings(); };
 
         // Performance
@@ -93,7 +95,8 @@ public:
         // Browser
         addAndMakeVisible (browser);
         browser.onLoad = [this] (const juce::PluginDescription& d) { loadIntoLayer (selectedLayer, d); };
-        browser.scanButton.onClick = [this] { showPluginManager (false); };
+        browser.onLoadIntoLayer = [this] (const juce::PluginDescription& d, int layer) { selectLayer (layer); loadIntoLayer (layer, d); };
+        browser.onFolders = [this] { showFolders(); };
 
         // Keyboard bar
         addAndMakeVisible (keysPanel);
@@ -190,12 +193,6 @@ public:
         refreshLayers();
     }
 
-    // First run: open the scanner straight away.
-    void scanIfLibraryEmpty()
-    {
-        if (library.list.getNumTypes() == 0)
-            showPluginManager (true);
-    }
 
     //==============================================================================
     void paint (juce::Graphics& g) override
@@ -386,6 +383,7 @@ private:
     {
         editors.erase (i);
         rows[i]->setLoading (desc.name);
+        browser.setLoading (desc.createIdentifierString());
 
         // Let the row repaint before the (possibly slow) plugin load blocks the UI.
         juce::Timer::callAfterDelay (40, [safe = juce::Component::SafePointer<MainComponent> (this), i, desc]
@@ -395,6 +393,7 @@ private:
 
             juce::String error;
             const bool ok = safe->engine.loadLayer (i, desc, error);
+            safe->browser.setLoading ({});
             safe->refreshLayers();
             safe->applyMutes();
 
@@ -404,7 +403,7 @@ private:
                 return;
             }
 
-            safe->browser.noteLoaded (desc);
+            safe->library.noteLoaded (desc);
             if (auto next = safe->firstEmptyLayer())
                 safe->selectLayer (*next); // ready for the next instrument
         });
@@ -425,6 +424,23 @@ private:
         m.addSectionHeader ("Layer " + juce::String (i + 1));
         m.addItem ("Open plugin window", loaded, false, [this, i] { openEditor (i); });
         m.addItem (loaded ? "Replace with an instrument from the library" : "Choose an instrument", [this] { browser.focusSearch(); });
+
+        // The plugin's own presets, if it lists them for hosts
+        if (auto* inst = engine.layer (i).instance())
+        {
+            juce::PopupMenu presets;
+            const int n = juce::jmin (inst->getNumPrograms(), 512);
+            const int current = inst->getCurrentProgram();
+            for (int p = 0; p < n; ++p)
+            {
+                auto name = inst->getProgramName (p).trim();
+                presets.addItem (name.isEmpty() ? "Preset " + juce::String (p + 1) : name, true, p == current,
+                                 [inst, p] { inst->setCurrentProgram (p); });
+            }
+            if (n <= 1)
+                presets.addItem ("This plugin keeps its presets in its own window", false, false, nullptr);
+            m.addSubMenu ("Presets", presets);
+        }
         m.addSeparator();
         m.addItem ("Remove", loaded, false, [this, i] { removeLayer (i); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (rows[i]));
@@ -558,24 +574,51 @@ private:
                               });
     }
 
-    void showPluginManager (bool startScan)
+    // Extra plugin folders (the standard VST3 folders are always searched).
+    void showFolders()
     {
-        auto* plc = new juce::PluginListComponent (library.formats, library.list, library.deadMansPedal(), library.settings.get());
-        plc->setSize (860, 560);
+        struct FoldersPanel : juce::Component
+        {
+            FoldersPanel (Library& l, Scanner& s) : library (l), scanner (s)
+            {
+                info.setText ("MIDIOX always looks in the standard VST3 folders. Add any other folders that hold VST3 plugins:",
+                              juce::dontSendNotification);
+                info.setColour (juce::Label::textColourId, colours::text);
+                addAndMakeVisible (info);
+                list.setPath (library.extraFolders());
+                addAndMakeVisible (list);
+                addAndMakeVisible (save);
+                save.onClick = [this]
+                {
+                    library.setExtraFolders (list.getPath());
+                    scanner.start();
+                    if (auto* w = findParentComponentOfClass<juce::DialogWindow>())
+                        w->exitModalState (0);
+                };
+                setSize (560, 360);
+            }
+            void resized() override
+            {
+                auto r = getLocalBounds().reduced (16);
+                info.setBounds (r.removeFromTop (40));
+                save.setBounds (r.removeFromBottom (34).removeFromRight (160));
+                r.removeFromBottom (10);
+                list.setBounds (r);
+            }
+            Library& library;
+            Scanner& scanner;
+            juce::Label info;
+            juce::FileSearchPathListComponent list;
+            PillButton save { "Save and rescan", {}, true };
+        };
 
         juce::DialogWindow::LaunchOptions o;
-        o.content.setOwned (plc);
-        o.dialogTitle = "Plugins";
+        o.content.setOwned (new FoldersPanel (library, scanner));
+        o.dialogTitle = "Plugin folders";
         o.dialogBackgroundColour = juce::Colour (0xff100c1e);
         o.useNativeTitleBar = true;
-        o.resizable = true;
         o.componentToCentreAround = this;
         o.launchAsync();
-
-        if (startScan)
-            for (auto* f : library.formats.getFormats())
-                if (f->getName() == "VST3")
-                    plc->scanFor (*f);
     }
 
     void showAudioSettings()
@@ -637,12 +680,14 @@ private:
 
     Engine& engine;
     Library& library;
+    categories::Prefs& prefs;
+    Scanner& scanner;
     Look look;
     juce::Image backdropImage = backdrop();
 
     Sidebar sidebar;
     PillButton workstationTab { "Workstation", icons::piano() }, dawTab { "DAW  (soon)", icons::wave() },
-               scanTop { "Scan plugins", icons::scan() }, audioTop { "Audio / MIDI", icons::settings() };
+               scanTop { "Check plugins", icons::scan() }, audioTop { "Audio / MIDI", icons::settings() };
     HeroPanel hero;
     GlassPanel layersPanel { "Layers" }, quickPanel { "Quick controls" }, visualPanel, keysPanel;
     PillButton addLayerButton { "Add layer", icons::plus() };
@@ -650,7 +695,7 @@ private:
     juce::OwnedArray<Knob> knobs;
     std::array<QuickControl, 4> quick;
     Spectrum spectrum;
-    Browser browser;
+    LibraryBrowser browser;
     Stepper octave { "Octave", -3, 3 }, transpose { "Transpose", -12, 12 };
     NeonKeyboard keyboard { engine.keyboardState };
     Knob masterKnob { "Master" };
