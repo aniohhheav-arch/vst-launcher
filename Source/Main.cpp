@@ -180,6 +180,48 @@ juce::Array<FoundPlugin> scanForPlugins (juce::AudioPluginFormatManager& formats
 }
 
 //==============================================================================
+// DECKSTUDIO (Stream Deck) remote control.
+// Messages on MIDI channel 16 are commands for the launcher, everything else goes to the plugin:
+//   CC 29 (value > 0)  next preset        CC 28 (value > 0)  previous preset
+//   Program Change n   preset number n+1
+// "Presets" are the plugin's own program list if it has one, otherwise the .vlpreset files saved
+// with the "Save preset" button (Documents\VST Standalones\Presets\<name>), in name order.
+class MidiRouter : public juce::MidiInputCallback
+{
+public:
+    explicit MidiRouter (juce::MidiInputCallback& pluginInput) : next (pluginInput) {}
+
+    std::function<void (int delta)> onStep;     // called on the message thread
+    std::function<void (int index)> onSelect;
+
+    void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& m) override
+    {
+        if (m.getChannel() == 16)
+        {
+            if (m.isController() && (m.getControllerNumber() == 29 || m.getControllerNumber() == 28))
+            {
+                if (m.getControllerValue() > 0)
+                {
+                    const int delta = m.getControllerNumber() == 29 ? 1 : -1;
+                    juce::MessageManager::callAsync ([f = onStep, delta] { if (f) f (delta); });
+                }
+                return;
+            }
+            if (m.isProgramChange())
+            {
+                const int index = m.getProgramChangeNumber();
+                juce::MessageManager::callAsync ([f = onSelect, index] { if (f) f (index); });
+                return;
+            }
+        }
+        next.handleIncomingMidiMessage (source, m);
+    }
+
+private:
+    juce::MidiInputCallback& next;
+};
+
+//==============================================================================
 //  PLAYER : hosts one plugin
 //==============================================================================
 class PlayerComponent : public juce::Component,
@@ -244,7 +286,10 @@ public:
 
         deviceManager.removeChangeListener (this);
         deviceManager.removeAudioCallback (&player);
-        deviceManager.removeMidiInputDeviceCallback ({}, &player);
+        portWatcher.stopTimer();
+        router.onStep = nullptr;
+        router.onSelect = nullptr;
+        deviceManager.removeMidiInputDeviceCallback ({}, &router);
         keyboardState.removeListener (&player.getMidiMessageCollector());
         player.setProcessor (nullptr);
         deviceManager.closeAudioDevice();
@@ -350,10 +395,74 @@ private:
             for (auto& d : juce::MidiInput::getAvailableDevices())
                 deviceManager.setMidiInputDeviceEnabled (d.identifier, true);
 
+        enableDeckStudioPorts();
+
         player.setProcessor (plugin.get());
         deviceManager.addAudioCallback (&player);
-        deviceManager.addMidiInputDeviceCallback ({}, &player); // {} = all enabled MIDI inputs
+        router.onStep   = [safe = juce::Component::SafePointer<PlayerComponent> (this)] (int d) { if (safe) safe->stepPreset (d); };
+        router.onSelect = [safe = juce::Component::SafePointer<PlayerComponent> (this)] (int i) { if (safe) safe->selectPreset (i); };
+        deviceManager.addMidiInputDeviceCallback ({}, &router); // {} = all enabled MIDI inputs
         deviceManager.addChangeListener (this);
+
+        // loopMIDI may be started after the standalone: keep looking for the DeckStudio port.
+        portWatcher.callback = [this] { enableDeckStudioPorts(); };
+        portWatcher.startTimer (2000);
+    }
+
+    // The Stream Deck plugin sends on a loopMIDI port named "DeckStudio". Always listen to it,
+    // even when the shared audio settings were saved before that port existed.
+    void enableDeckStudioPorts()
+    {
+        for (auto& d : juce::MidiInput::getAvailableDevices())
+            if (d.name.containsIgnoreCase ("deckstudio") && ! d.name.containsIgnoreCase ("mcu")
+                && ! deviceManager.isMidiInputDeviceEnabled (d.identifier))
+                deviceManager.setMidiInputDeviceEnabled (d.identifier, true);
+    }
+
+    juce::Array<juce::File> presetFiles() const
+    {
+        auto files = presetFolder().findChildFiles (juce::File::findFiles, false, "*.vlpreset");
+        std::sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b)
+                   { return a.getFileName().compareNatural (b.getFileName()) < 0; });
+        return files;
+    }
+
+    void stepPreset (int delta)
+    {
+        const int programs = plugin->getNumPrograms();
+        if (programs > 1)
+            return selectPreset (((plugin->getCurrentProgram() + delta) % programs + programs) % programs);
+
+        const int n = presetFiles().size();
+        if (n == 0)
+            return showPreset ("no presets saved yet - use Save preset");
+        selectPreset (presetIndex < 0 ? (delta > 0 ? 0 : n - 1) : ((presetIndex + delta) % n + n) % n);
+    }
+
+    void selectPreset (int index)
+    {
+        const int programs = plugin->getNumPrograms();
+        if (programs > 1)
+        {
+            index = juce::jlimit (0, programs - 1, index);
+            plugin->setCurrentProgram (index);
+            return showPreset (juce::String (index + 1) + "/" + juce::String (programs) + "  " + plugin->getProgramName (index));
+        }
+
+        auto files = presetFiles();
+        if (files.isEmpty())
+            return showPreset ("no presets saved yet - use Save preset");
+        presetIndex = juce::jlimit (0, files.size() - 1, index);
+        juce::MemoryBlock mb;
+        if (files[presetIndex].loadFileAsData (mb) && mb.getSize() > 0)
+            plugin->setStateInformation (mb.getData(), (int) mb.getSize());
+        showPreset (juce::String (presetIndex + 1) + "/" + juce::String (files.size()) + "  "
+                    + files[presetIndex].getFileNameWithoutExtension());
+    }
+
+    void showPreset (const juce::String& text)
+    {
+        titleLabel.setText (name + "   -   " + text, juce::dontSendNotification);
     }
 
     void timerCallback() override { savePluginState(); }
@@ -453,6 +562,13 @@ private:
 
     juce::AudioDeviceManager deviceManager;
     juce::AudioProcessorPlayer player;
+    MidiRouter router { player };
+    struct PortWatcher : juce::Timer
+    {
+        std::function<void()> callback;
+        void timerCallback() override { if (callback) callback(); }
+    } portWatcher;
+    int presetIndex = -1;
     juce::MidiKeyboardState keyboardState;
     juce::MidiKeyboardComponent keyboard { keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard };
 
