@@ -427,31 +427,33 @@ private:
         return files;
     }
 
+    // Your own saved presets always win: many plugins (ZENOLOGY among them) report a program
+    // list that doesn't actually change the sound.
     void stepPreset (int delta)
     {
+        const int n = presetFiles().size();
+        if (n > 0)
+            return selectPreset (presetIndex < 0 ? (delta > 0 ? 0 : n - 1) : ((presetIndex + delta) % n + n) % n);
+
         const int programs = plugin->getNumPrograms();
         if (programs > 1)
             return selectPreset (((plugin->getCurrentProgram() + delta) % programs + programs) % programs);
 
-        const int n = presetFiles().size();
-        if (n == 0)
-            return showPreset ("no presets saved yet - use Save preset");
-        selectPreset (presetIndex < 0 ? (delta > 0 ? 0 : n - 1) : ((presetIndex + delta) % n + n) % n);
+        showPreset ("no presets saved yet - use Save preset");
     }
 
     void selectPreset (int index)
     {
-        const int programs = plugin->getNumPrograms();
-        if (programs > 1)
+        auto files = presetFiles();
+        if (files.isEmpty())
         {
+            const int programs = plugin->getNumPrograms();
+            if (programs <= 1)
+                return showPreset ("no presets saved yet - use Save preset");
             index = juce::jlimit (0, programs - 1, index);
             plugin->setCurrentProgram (index);
             return showPreset (juce::String (index + 1) + "/" + juce::String (programs) + "  " + plugin->getProgramName (index));
         }
-
-        auto files = presetFiles();
-        if (files.isEmpty())
-            return showPreset ("no presets saved yet - use Save preset");
         presetIndex = juce::jlimit (0, files.size() - 1, index);
         juce::MemoryBlock mb;
         if (files[presetIndex].loadFileAsData (mb) && mb.getSize() > 0)

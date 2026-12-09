@@ -24,8 +24,8 @@ before that port existed. MIDI channel 16 on any input is the launcher's remote 
 | CC 28, value > 0 | previous preset |
 | Program Change n | preset n + 1 |
 
-"Presets" are the plugin's own program list if it has one; otherwise they are the sounds you saved
-with **Save preset**, in name order. The current one is shown in the toolbar. In DECKSTUDIO pick the
+"Presets" are the sounds you saved with **Save preset**, in name order. Only if you haven't saved
+any does it step through the plugin's own program list. The current one is shown in the toolbar. In DECKSTUDIO pick the
 instrument **VST Launcher standalone** on a Preset Step key.
 
 VST2-only plugins (`.dll`) are not supported, only VST3.
