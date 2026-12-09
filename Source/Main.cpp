@@ -52,7 +52,22 @@ public:
 //==============================================================================
 // Paths
 juce::File getExeFile()       { return juce::File::getSpecialLocation (juce::File::currentExecutableFile); }
-juce::File getMapFile()       { return getExeFile().getSiblingFile ("standalones.ini"); }
+
+// Everything lives in Documents\VST Standalones, wherever VST Launcher.exe was started from
+// (e.g. straight out of a zip or the Downloads folder).
+juce::File getStandalonesDir()
+{
+    auto d = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("VST Standalones");
+    d.createDirectory();
+    return d;
+}
+
+// A standalone reads the standalones.ini next to it; older setups elsewhere keep working.
+juce::File getMapFile()
+{
+    auto sibling = getExeFile().getSiblingFile ("standalones.ini");
+    return sibling.existsAsFile() ? sibling : getStandalonesDir().getChildFile ("standalones.ini");
+}
 
 juce::File getDataDir()
 {
@@ -85,10 +100,11 @@ std::map<juce::String, juce::String> readMap()
 
 bool writeMapEntries (const juce::StringArray& names, const juce::StringArray& paths)
 {
+    const auto mapFile = getStandalonesDir().getChildFile ("standalones.ini");
     // Keep entries from earlier runs, overwrite those with the same name.
     std::map<juce::String, std::pair<juce::String, juce::String>> all;
     juce::StringArray lines;
-    lines.addLines (getMapFile().loadFileAsString());
+    lines.addLines (mapFile.loadFileAsString());
 
     for (auto& line : lines)
     {
@@ -105,15 +121,14 @@ bool writeMapEntries (const juce::StringArray& names, const juce::StringArray& p
     for (auto& kv : all)
         out.add (kv.second.first + "\t" + kv.second.second);
 
-    return getMapFile().replaceWithText (out.joinIntoString ("\r\n") + "\r\n");
+    return mapFile.replaceWithText (out.joinIntoString ("\r\n") + "\r\n");
 }
 
 //==============================================================================
 // Makes "dest" another copy of this launcher. Tries a hard link first (no extra disk space,
 // and updating VST Launcher.exe updates every standalone), falls back to a normal copy.
-bool makeLauncherCopy (const juce::File& dest)
+bool makeLauncherCopy (const juce::File& dest, const juce::File& exe = getExeFile())
 {
-    auto exe = getExeFile();
     if (dest == exe)
         return true;
 
@@ -599,7 +614,7 @@ public:
         addAndMakeVisible (heading);
 
         info.setText ("Tick the plugins you want, then press Create. Each one becomes its own .exe in:\n"
-                        + getExeFile().getParentDirectory().getFullPathName(),
+                        + getStandalonesDir().getFullPathName(),
                       juce::dontSendNotification);
         info.setColour (juce::Label::textColourId, dimTextColour);
         addAndMakeVisible (info);
@@ -764,7 +779,18 @@ private:
     void createStandalones()
     {
         juce::StringArray names, paths, failed;
-        auto dir = getExeFile().getParentDirectory();
+        auto dir = getStandalonesDir();
+
+        // Put (or update) VST Launcher.exe itself in that folder, then link every standalone to it.
+        auto launcher = dir.getChildFile ("VST Launcher.exe");
+        if (launcher != getExeFile())
+        {
+            if (launcher.existsAsFile())
+                launcher.deleteFile();
+            if (! launcher.existsAsFile())
+                getExeFile().copyFileTo (launcher);
+        }
+        const auto source = launcher.existsAsFile() ? launcher : getExeFile();
 
         for (auto& p : plugins)
         {
@@ -774,7 +800,7 @@ private:
             auto exeName = juce::File::createLegalFileName (p.name);
             auto dest = dir.getChildFile (exeName + ".exe");
 
-            if (makeLauncherCopy (dest))
+            if (makeLauncherCopy (dest, source))
             {
                 names.add (exeName);
                 paths.add (p.path);

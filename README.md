@@ -2,7 +2,7 @@
 
 Turns VST3 plugins into standalone Windows apps.
 
-1. Put `VST Launcher.exe` in a folder, e.g. `Documents\VST Standalones`.
+1. Run `VST Launcher.exe` from anywhere (even straight from the zip): it installs itself in `Documents\VST Standalones`.
 2. Run it. It lists every VST3 plugin in `C:\Program Files\Common Files\VST3`.
 3. Tick the ones you want and press **Create standalones**. You get one `.exe` per plugin
    (e.g. `TAL-NoiseMaker.exe`) plus `standalones.ini`, which says which plugin each exe opens.
